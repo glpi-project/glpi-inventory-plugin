@@ -5576,55 +5576,7 @@ function do_computeroperatingsystem_migration(Migration $migration): void
             }
         }
 
-        $iterator = $DB->request([
-            'FROM' => 'glpi_plugin_glpiinventory_deploygroups_dynamicdatas',
-        ]);
-
-        foreach ($iterator as $row) {
-            $id = $row['id'];
-            $fields_array = $row['fields_array'];
-            $fields = [];
-            $from_serialize = false;
-
-            // check if json format is already used
-            try {
-                $fields = json_decode($fields_array, true);
-            } catch (JsonException) {
-                // else try unserialize
-                $from_serialize = true;
-                $unserialized = @unserialize($fields_array, ['allowed_classes' => false]); //@phpstan-ignore theCodingMachineSafe.function (see https://github.com/glpi-project/glpi-inventory-plugin/issues/981)
-
-                if ($unserialized !== false) {
-                    $fields = $unserialized;
-                } else {
-                    $migration->displayMessage(
-                        "GlpiInventory - Invalid data for DynamicGroup ID {$id}, data will be reset."
-                    );
-                }
-            }
-
-            $changed = false;
-            if (empty($fields)) {
-                $changed = true; // we need to reset invalid data
-            }
-
-            foreach ($fields as &$type) {
-                foreach ($type as &$criterion) {
-                    if (isset($sopts[$criterion['field']])) {
-                        $criterion['field'] = $sopts[$criterion['field']];
-                        $changed = true;
-                    }
-                }
-            }
-
-            if ($changed === true || $from_serialize === true) {
-                $dyndata = new PluginGlpiinventoryDeployGroup_Dynamicdata();
-                $dyndata->update([
-                    'id'           => $id,
-                    'fields_array' => json_encode($fields, JSON_THROW_ON_ERROR),
-                ]);
-            }
-        }
+        migrateDeployGroupsDynamicData($migration, $sopts);
     }
 
     $migration->addField(
@@ -7119,6 +7071,69 @@ function do_task_migration(Migration $migration): void
 
 
 /**
+ * Migrate search options used in dynamic groups criteria, and convert them to JSON.
+ *
+ * @param array<int|string, int> $sopts old search option ID => new search option ID
+ */
+function migrateDeployGroupsDynamicData(Migration $migration, array $sopts): void
+{
+    global $DB;
+
+    $iterator = $DB->request([
+        'FROM' => 'glpi_plugin_glpiinventory_deploygroups_dynamicdatas',
+    ]);
+
+    foreach ($iterator as $row) {
+        $id = $row['id'];
+        $fields_array = (string) $row['fields_array'];
+        $fields = [];
+        $from_serialize = false;
+
+        // check if json format is already used
+        try {
+            $fields = json_decode($fields_array, true);
+            if (!is_array($fields)) {
+                $fields = [];
+            }
+        } catch (JsonException) {
+            // else try unserialize
+            $from_serialize = true;
+            $unserialized = @unserialize($fields_array, ['allowed_classes' => false]); //@phpstan-ignore theCodingMachineSafe.function (see https://github.com/glpi-project/glpi-inventory-plugin/issues/981)
+
+            if ($unserialized !== false) {
+                $fields = $unserialized;
+            } else {
+                $migration->addWarningMessage(
+                    "GlpiInventory - Invalid data for DynamicGroup ID {$id}, data will be reset."
+                );
+            }
+        }
+
+        $changed = false;
+        if (empty($fields)) {
+            $changed = true; // we need to reset invalid data
+        }
+
+        foreach ($fields as &$type) {
+            foreach ($type as &$criterion) {
+                if (isset($sopts[$criterion['field']])) {
+                    $criterion['field'] = $sopts[$criterion['field']];
+                    $changed = true;
+                }
+            }
+        }
+
+        if ($changed === true || $from_serialize === true) {
+            $dyndata = new PluginGlpiinventoryDeployGroup_Dynamicdata();
+            $dyndata->update([
+                'id'           => $id,
+                'fields_array' => json_encode($fields, JSON_THROW_ON_ERROR),
+            ]);
+        }
+    }
+}
+
+/**
  * Migrate search params from the old system to the new one
  * As search engine integration has been improved with GLPI 0.85
  *
@@ -7147,7 +7162,7 @@ function doDynamicDataSearchParamsMigration(): void
         );
         $stmt = $DB->prepare($update);
         foreach ($iterator as $dynamic_data) {
-            $new_values   = migrationDynamicGroupFields($dynamic_data['fields_array']);
+            $new_values   = migrationDynamicGroupFields((string) $dynamic_data['fields_array']);
             $stmt->bind_param(
                 'ss',
                 $new_values,
@@ -8526,11 +8541,16 @@ function fixDeployPackagesJson(Migration $migration): void
             try {
                 $json_order = json_decode($raw_json);
             } catch (JsonException) {
-                try {
-                    // legacy versions may have stored escaped JSON
-                    $json_order = json_decode(stripslashes($raw_json));
-                } catch (JsonException) {
-                    $migration->displayMessage(
+                // legacy versions may have stored escaped JSON
+                if (str_starts_with($raw_json, '{\\"')) {
+                    try {
+                        $json_order = json_decode(stripslashes($raw_json));
+                    } catch (JsonException) {
+                        // invalid data, will be reset
+                    }
+                }
+                if ($json_order === null) {
+                    $migration->addWarningMessage(
                         "GlpiInventory - Invalid JSON for deploy package ID {$order_config['id']}, content will be reset."
                     );
                 }
