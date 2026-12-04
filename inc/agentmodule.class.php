@@ -384,21 +384,23 @@ class PluginGlpiinventoryAgentmodule extends CommonDBTM
      */
     public function updateForAgent(array $data): void
     {
-        $agents_id = $data['agents_id'];
+        $agents_id = (int) $data['agents_id'];
         $modules = $this->find();
         foreach ($modules as $module_data) {
             $moduleid = strtolower($module_data['modulename']);
-            $exceptions = importArrayFromDB($module_data['exceptions']);
 
-            $is_exception = in_array($agents_id, $exceptions);
+            // Drop current agent from exceptions, then add it back only if its
+            // requested activation differs from the module default one.
+            $exceptions = array_values(array_filter(
+                importArrayFromDB($module_data['exceptions']),
+                static fn($exception) => (int) $exception !== $agents_id
+            ));
 
-            $is_active = $module_data['is_active'];
-            $post_activation = $data[$moduleid . '_is_active'];
+            $is_active = (bool) $module_data['is_active'];
+            $post_activation = (bool) ($data[$moduleid . '_is_active'] ?? false);
 
-            if ($is_active != $post_activation && !$is_exception) {
+            if ($is_active !== $post_activation) {
                 $exceptions[] = $agents_id;
-            } else {
-                unset($exceptions[array_search($agents_id, $exceptions)]);
             }
 
             $input = [
