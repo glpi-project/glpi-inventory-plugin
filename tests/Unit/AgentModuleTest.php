@@ -148,7 +148,7 @@ class AgentModuleTest extends DbTestCase
             switch ($name) {
                 case 'NETWORKINVENTORY':
                 case 'DEPLOY':
-                    $exceptions = [$agent->getID()];
+                    $exceptions = [(string) $agent->getID()];
             }
             $this->assertSame(
                 exportArrayToDB($exceptions),
@@ -190,7 +190,10 @@ class AgentModuleTest extends DbTestCase
 
         $get_exceptions = function (string $name) use ($agent_modules): array {
             $this->assertTrue($agent_modules->getFromDBByCrit(['modulename' => $name]));
-            return array_map('intval', importArrayFromDB($agent_modules->fields['exceptions']));
+            $exceptions = importArrayFromDB($agent_modules->fields['exceptions']);
+            // exceptions are searched as JSON strings (`LIKE '%"<id>"%'`)
+            $this->assertContainsOnlyString($exceptions);
+            return array_map('intval', $exceptions);
         };
 
         // other agent has ESX module enabled

@@ -400,7 +400,7 @@ class PluginGlpiinventoryAgentmodule extends CommonDBTM
             $post_activation = (bool) ($data[$moduleid . '_is_active'] ?? false);
 
             if ($is_active !== $post_activation) {
-                $exceptions[] = $agents_id;
+                $exceptions[] = (string) $agents_id;
             }
 
             $input = [
