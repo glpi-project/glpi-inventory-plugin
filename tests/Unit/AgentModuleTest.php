@@ -148,7 +148,7 @@ class AgentModuleTest extends DbTestCase
             switch ($name) {
                 case 'NETWORKINVENTORY':
                 case 'DEPLOY':
-                    $exceptions = [$agent->getID()];
+                    $exceptions = [(string) $agent->getID()];
             }
             $this->assertSame(
                 exportArrayToDB($exceptions),
@@ -160,6 +160,96 @@ class AgentModuleTest extends DbTestCase
                 )
             );
 
+        }
+    }
+
+    public function testUpdateForAgentKeepsExceptions(): void
+    {
+        $agent = $this->createItem(
+            Agent::class,
+            [
+                'name' => 'test agent',
+                'deviceid' => 'foobar',
+                'agenttypes_id' => 0,
+                'itemtype' => Computer::class,
+                'items_id' => 0,
+            ]
+        );
+        $other_agent = $this->createItem(
+            Agent::class,
+            [
+                'name' => 'other test agent',
+                'deviceid' => 'foobaz',
+                'agenttypes_id' => 0,
+                'itemtype' => Computer::class,
+                'items_id' => 0,
+            ]
+        );
+
+        $agent_modules = new PluginGlpiinventoryAgentmodule();
+
+        $get_exceptions = function (string $name) use ($agent_modules): array {
+            $this->assertTrue($agent_modules->getFromDBByCrit(['modulename' => $name]));
+            $exceptions = importArrayFromDB($agent_modules->fields['exceptions']);
+            // exceptions are searched as JSON strings (`LIKE '%"<id>"%'`)
+            $this->assertContainsOnlyString($exceptions);
+            return array_map('intval', $exceptions);
+        };
+
+        // other agent has ESX module enabled
+        $input = ['agents_id' => $other_agent->getID()];
+        foreach ($this->modules as $name => $conf) {
+            $input[strtolower($name) . '_is_active'] = (int) $conf['is_active'];
+        }
+        $input['inventorycomputeresx_is_active'] = 1;
+        $agent_modules->updateForAgent($input);
+        $this->assertSame([$other_agent->getID()], $get_exceptions('InventoryComputerESX'));
+
+        // agent submits defaults only: other agent exception must be kept
+        $input = ['agents_id' => $agent->getID()];
+        foreach ($this->modules as $name => $conf) {
+            $input[strtolower($name) . '_is_active'] = (int) $conf['is_active'];
+        }
+        $agent_modules->updateForAgent($input);
+        $this->assertSame([$other_agent->getID()], $get_exceptions('InventoryComputerESX'));
+
+        // enable ESX module for agent
+        $input = ['agents_id' => $agent->getID()];
+        foreach ($this->modules as $name => $conf) {
+            $input[strtolower($name) . '_is_active'] = (int) $conf['is_active'];
+        }
+        $input['inventorycomputeresx_is_active'] = 1;
+        $agent_modules->updateForAgent($input);
+        $this->assertSame([$other_agent->getID(), $agent->getID()], $get_exceptions('InventoryComputerESX'));
+
+        // also enable network modules: ESX must remain enabled
+        $input['networkinventory_is_active'] = 1;
+        $input['networkdiscovery_is_active'] = 1;
+        $agent_modules->updateForAgent($input);
+        $this->assertSame([$other_agent->getID(), $agent->getID()], $get_exceptions('InventoryComputerESX'));
+        $this->assertSame([$agent->getID()], $get_exceptions('NETWORKINVENTORY'));
+        $this->assertSame([$agent->getID()], $get_exceptions('NETWORKDISCOVERY'));
+
+        // submitting the same form again must not change anything
+        $agent_modules->updateForAgent($input);
+        $this->assertSame([$other_agent->getID(), $agent->getID()], $get_exceptions('InventoryComputerESX'));
+        $this->assertSame([$agent->getID()], $get_exceptions('NETWORKINVENTORY'));
+        $this->assertSame([$agent->getID()], $get_exceptions('NETWORKDISCOVERY'));
+
+        // disable ESX module for agent: other agent exception must be kept
+        $input['inventorycomputeresx_is_active'] = 0;
+        $agent_modules->updateForAgent($input);
+        $this->assertSame([$other_agent->getID()], $get_exceptions('InventoryComputerESX'));
+        $this->assertSame([$agent->getID()], $get_exceptions('NETWORKINVENTORY'));
+        $this->assertSame([$agent->getID()], $get_exceptions('NETWORKDISCOVERY'));
+
+        // modules list reflects agent configuration
+        foreach ($agent_modules->getModulesList($agent->getID()) as $module) {
+            $this->assertSame(
+                (bool) $input[$module['id'] . '_is_active'],
+                (bool) $module['is_active'],
+                $module['id']
+            );
         }
     }
 }
