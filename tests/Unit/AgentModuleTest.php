@@ -205,6 +205,14 @@ class AgentModuleTest extends DbTestCase
         $agent_modules->updateForAgent($input);
         $this->assertSame([$other_agent->getID()], $get_exceptions('InventoryComputerESX'));
 
+        // agent submits defaults only: other agent exception must be kept
+        $input = ['agents_id' => $agent->getID()];
+        foreach ($this->modules as $name => $conf) {
+            $input[strtolower($name) . '_is_active'] = (int) $conf['is_active'];
+        }
+        $agent_modules->updateForAgent($input);
+        $this->assertSame([$other_agent->getID()], $get_exceptions('InventoryComputerESX'));
+
         // enable ESX module for agent
         $input = ['agents_id' => $agent->getID()];
         foreach ($this->modules as $name => $conf) {
