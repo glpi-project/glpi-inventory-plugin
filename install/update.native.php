@@ -99,7 +99,16 @@ function pluginGlpiinventoryUpdateNative(string $current_version): void
                 $data_agent['agent_port']
             );
 
-            $new_id = $agent->add($data_agent);
+            // An agent with the same deviceid may already exist in core table
+            // (created by native inventory, partial previous migration, duplicated legacy rows...)
+            if ($agent->getFromDBByCrit(['deviceid' => $data_agent['deviceid']])) {
+                $new_id = $agent->fields['id'];
+            } else {
+                $new_id = $agent->add($data_agent);
+            }
+            if ($new_id === false) {
+                continue; // Agent could not be migrated, data is probably stale
+            }
             $agents_mapping[$old_id] = $new_id;
         }
 
