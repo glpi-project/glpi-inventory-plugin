@@ -78,4 +78,10 @@ class PackageJsonMigrationTest extends DbTestCase
             $this->assertSame($json, $package->fields['json'], $name);
         }
     }
+
+    public function testMigrationDynamicGroupFieldsWithInvalidJson(): void
+    {
+        require_once(PLUGIN_GLPI_INVENTORY_DIR . '/install/update.php');
+        $this->assertSame('[]', migrationDynamicGroupFields('{not json'));
+    }
 }
