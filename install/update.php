@@ -37,6 +37,7 @@ use Glpi\DBAL\QueryParam;
 use Glpi\Error\ErrorHandler;
 use Ramsey\Uuid\Uuid;
 use Safe\Exceptions\InfoException;
+use Safe\Exceptions\JsonException;
 
 use function Safe\copy;
 use function Safe\fclose;
@@ -5586,10 +5587,9 @@ function do_computeroperatingsystem_migration(Migration $migration): void
             $from_serialize = false;
 
             // check if json format is already used
-            $decoded = json_decode($fields_array, true);
-            if (json_last_error() === JSON_ERROR_NONE) {
-                $fields = $decoded;
-            } else {
+            try {
+                $fields = json_decode($fields_array, true);
+            } catch (JsonException) {
                 // else try unserialize
                 $from_serialize = true;
                 $unserialized = @unserialize($fields_array, ['allowed_classes' => false]); //@phpstan-ignore theCodingMachineSafe.function (see https://github.com/glpi-project/glpi-inventory-plugin/issues/981)
@@ -7174,9 +7174,10 @@ function migrationDynamicGroupFields(string $fields): string
 
     // if json format is used
     if (str_starts_with($fields, '{')) {
-        $decoded = json_decode($fields, true);
-        if (json_last_error() === JSON_ERROR_NONE) {
-            $data = $decoded;
+        try {
+            $data = json_decode($fields, true);
+        } catch (JsonException) {
+            // invalid data, will be reset
         }
     } else {
         $unserialized = @unserialize($fields, ['allowed_classes' => false]); //@phpstan-ignore theCodingMachineSafe.function (see https://github.com/glpi-project/glpi-inventory-plugin/issues/981)
@@ -8482,15 +8483,62 @@ function migrateTablesFromFusinvDeploy(Migration $migration): void
         }
     }
 
+    fixDeployPackagesJson($migration);
+
     /**
-     * JSON orders fixer:
-     *    This piece of code makes sure that JSON orders in database are valid and will fix it
-     *    otherwise.
+     * Drop unused tables
      */
+    $old_deploy_tables = [
+        'glpi_plugin_fusinvdeploy_actions',
+        'glpi_plugin_fusinvdeploy_actions_commandenvvariables',
+        'glpi_plugin_fusinvdeploy_actions_commands',
+        'glpi_plugin_fusinvdeploy_actions_commandstatus',
+        'glpi_plugin_fusinvdeploy_actions_copies',
+        'glpi_plugin_fusinvdeploy_actions_deletes',
+        'glpi_plugin_fusinvdeploy_actions_messages',
+        'glpi_plugin_fusinvdeploy_actions_mkdirs',
+        'glpi_plugin_fusinvdeploy_actions_moves',
+        'glpi_plugin_fusinvdeploy_checks',
+        'glpi_plugin_fusinvdeploy_fileparts',
+        'glpi_plugin_fusinvdeploy_files',
+        'glpi_plugin_fusinvdeploy_files_mirrors',
+        'glpi_plugin_glpiinventory_inventorycomputerstorages',
+        'glpi_plugin_glpiinventory_inventorycomputerstoragetypes',
+        'glpi_plugin_glpiinventory_inventorycomputerstorages_storages',
+    ];
+    foreach ($old_deploy_tables as $table) {
+        $migration->dropTable($table);
+    }
+}
+
+/**
+ * JSON orders fixer: makes sure that JSON orders in database are valid and fix them otherwise.
+ */
+function fixDeployPackagesJson(Migration $migration): void
+{
+    global $DB;
 
     $packages = $DB->request(['FROM' => 'glpi_plugin_glpiinventory_deploypackages']);
     foreach ($packages as $order_config) {
-        $json_order = json_decode($order_config['json']);
+        $raw_json = (string) $order_config['json'];
+        $json_order = null;
+        if ($raw_json !== '') {
+            try {
+                $json_order = json_decode($raw_json);
+            } catch (JsonException) {
+                try {
+                    // legacy versions may have stored escaped JSON
+                    $json_order = json_decode(stripslashes($raw_json));
+                } catch (JsonException) {
+                    $migration->displayMessage(
+                        "GlpiInventory - Invalid JSON for deploy package ID {$order_config['id']}, content will be reset."
+                    );
+                }
+            }
+        }
+        if (!is_object($json_order)) {
+            $json_order = new stdClass();
+        }
         //print("deployorders fixer : actual order structure for ID ".$order_config['id']."\n" . print_r($json_order,true) ."\n");
 
         // Checks for /jobs json property
@@ -8521,31 +8569,6 @@ function migrateTablesFromFusinvDeploy(Migration $migration): void
                 'id' => $order_config['id'],
             ]
         );
-    }
-
-    /**
-     * Drop unused tables
-     */
-    $old_deploy_tables = [
-        'glpi_plugin_fusinvdeploy_actions',
-        'glpi_plugin_fusinvdeploy_actions_commandenvvariables',
-        'glpi_plugin_fusinvdeploy_actions_commands',
-        'glpi_plugin_fusinvdeploy_actions_commandstatus',
-        'glpi_plugin_fusinvdeploy_actions_copies',
-        'glpi_plugin_fusinvdeploy_actions_deletes',
-        'glpi_plugin_fusinvdeploy_actions_messages',
-        'glpi_plugin_fusinvdeploy_actions_mkdirs',
-        'glpi_plugin_fusinvdeploy_actions_moves',
-        'glpi_plugin_fusinvdeploy_checks',
-        'glpi_plugin_fusinvdeploy_fileparts',
-        'glpi_plugin_fusinvdeploy_files',
-        'glpi_plugin_fusinvdeploy_files_mirrors',
-        'glpi_plugin_glpiinventory_inventorycomputerstorages',
-        'glpi_plugin_glpiinventory_inventorycomputerstoragetypes',
-        'glpi_plugin_glpiinventory_inventorycomputerstorages_storages',
-    ];
-    foreach ($old_deploy_tables as $table) {
-        $migration->dropTable($table);
     }
 }
 
