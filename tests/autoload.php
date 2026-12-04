@@ -141,6 +141,10 @@ class GlpitestPHPnotice extends Exception {}
 class GlpitestSQLError extends Exception {}
 // @codingStandardsIgnoreEnd
 
-set_error_handler(static function (int $errno, string $errstr): never {
+set_error_handler(static function (int $errno, string $errstr): bool {
+    if (0 === (error_reporting() & $errno)) {
+        // silenced with @, as GLPI error handler does
+        return false;
+    }
     throw new Exception($errstr, $errno);
 }, E_ALL);
