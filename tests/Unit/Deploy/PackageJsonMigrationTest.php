@@ -1,0 +1,81 @@
+<?php
+
+/**
+ * ---------------------------------------------------------------------
+ * GLPI Inventory Plugin
+ * @basedon   FusionInventory for GLPI
+ * @copyright 2021-2026 Teclib' and contributors.
+ * @copyright 2010-2021 by the FusionInventory Development Team.
+ *
+ * http://glpi-project.org
+ *
+ * ---------------------------------------------------------------------
+ *
+ * LICENSE
+ *
+ * This file is part of GLPI Inventory Plugin.
+ *
+ * GLPI Inventory Plugin is free software: you can redistribute it and/or modify
+ * it under the terms of the GNU Affero General Public License as published by
+ * the Free Software Foundation, either version 3 of the License, or
+ * (at your option) any later version.
+ *
+ * GLPI Inventory Plugin is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+ * GNU Affero General Public License for more details.
+ *
+ * You should have received a copy of the GNU Affero General Public License
+ * along with GLPI Inventory Plugin. If not, see <https://www.gnu.org/licenses/>.
+ * ---------------------------------------------------------------------
+ */
+
+
+use Glpi\Tests\DbTestCase;
+
+class PackageJsonMigrationTest extends DbTestCase
+{
+    public function testFixDeployPackagesJsonWithInvalidData(): void
+    {
+        global $DB;
+
+        $valid_json = '{"jobs":{"checks":[],"actions":[{"cmd":{"exec":"c:\\\\packages\\\\install.cmd"}}],"associatedFiles":[]},"associatedFiles":{}}';
+        $inputs = [
+            'valid'   => $valid_json,
+            'escaped' => addslashes($valid_json),
+            'empty'   => '',
+            'null'    => null,
+            'invalid' => '{not json',
+        ];
+
+        $ids = [];
+        foreach ($inputs as $name => $json) {
+            $this->assertTrue($DB->insert(
+                PluginGlpiinventoryDeployPackage::getTable(),
+                [
+                    'name'        => 'json migration ' . $name,
+                    'entities_id' => 0,
+                    'json'        => $json,
+                ]
+            ));
+            $ids[$name] = $DB->insertId();
+        }
+
+        require_once(PLUGIN_GLPI_INVENTORY_DIR . '/install/update.php');
+        fixDeployPackagesJson(new Migration(PLUGIN_GLPIINVENTORY_VERSION));
+
+        $empty_json = '{"jobs":{"checks":[],"actions":[],"associatedFiles":[]},"associatedFiles":{}}';
+        $expected = [
+            'valid'   => $valid_json,
+            'escaped' => $valid_json,
+            'empty'   => $empty_json,
+            'null'    => $empty_json,
+            'invalid' => $empty_json,
+        ];
+        foreach ($expected as $name => $json) {
+            $package = new PluginGlpiinventoryDeployPackage();
+            $this->assertTrue($package->getFromDB($ids[$name]));
+            $this->assertSame($json, $package->fields['json'], $name);
+        }
+    }
+}
