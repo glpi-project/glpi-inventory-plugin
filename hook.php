@@ -33,6 +33,7 @@
 declare(strict_types=1);
 
 use Glpi\Error\ErrorHandler;
+use Glpi\Exception\TooManyResultsException;
 use Safe\Exceptions\InfoException;
 
 use function Safe\ini_set;
@@ -763,6 +764,18 @@ function plugin_pre_item_purge_glpiinventory(CommonDBTM $parm): CommonDBTM
 
 
 /**
+ * Get the port wired to a network port, 0 when there is none or when it is ambiguous (several links)
+ */
+function plugin_glpiinventory_get_port_contact(int $ports_id): int
+{
+    try {
+        return (int) (new NetworkPort())->getContact($ports_id);
+    } catch (TooManyResultsException $e) {
+        return 0;
+    }
+}
+
+/**
  * Manage when purge an item
  */
 function plugin_item_purge_glpiinventory(CommonDBTM $parm): CommonDBTM
@@ -779,7 +792,7 @@ function plugin_item_purge_glpiinventory(CommonDBTM $parm): CommonDBTM
 
             $a_hubs = [];
 
-            $port_id = $NetworkPort->getContact($parm->getField('networkports_id_1'));
+            $port_id = plugin_glpiinventory_get_port_contact((int) $parm->getField('networkports_id_1'));
             $NetworkPort->getFromDB($parm->getField('networkports_id_1'));
             if ($NetworkPort->fields['itemtype'] == 'Unmanaged') {
                 $unmanaged->getFromDB($NetworkPort->fields['items_id']);
@@ -797,7 +810,7 @@ function plugin_item_purge_glpiinventory(CommonDBTM $parm): CommonDBTM
                     }
                 }
             }
-            $port_id = $NetworkPort->getContact($parm->getField('networkports_id_2'));
+            $port_id = plugin_glpiinventory_get_port_contact((int) $parm->getField('networkports_id_2'));
             $NetworkPort->getFromDB($parm->getField('networkports_id_2'));
             if ($NetworkPort->fields['itemtype'] == 'Unmanaged') {
                 if ($unmanaged->getFromDB($NetworkPort->fields['items_id'])) {
@@ -835,20 +848,20 @@ function plugin_item_purge_glpiinventory(CommonDBTM $parm): CommonDBTM
                     $otherPorts_id  = 0;
                     foreach ($a_networkports as $data) {
                         if ($data['name'] == 'Link') {
-                            $switchPorts_id = $NetworkPort->getContact($data['id']);
+                            $switchPorts_id = plugin_glpiinventory_get_port_contact((int) $data['id']);
                         } elseif ($otherPorts_id == '0') {
-                            $otherPorts_id = $NetworkPort->getContact($data['id']);
+                            $otherPorts_id = plugin_glpiinventory_get_port_contact((int) $data['id']);
                         } else {
-                            $switchPorts_id = $NetworkPort->getContact($data['id']);
+                            $switchPorts_id = plugin_glpiinventory_get_port_contact((int) $data['id']);
                         }
                     }
 
-                    $networkPort_NetworkPort->getFromDBForNetworkPort($switchPorts_id);
-                    $networkPort_NetworkPort->disconnectFrom($otherPorts_id);
-
-                    $networkPort_NetworkPort->add(['networkports_id_1' => $switchPorts_id,
-                        'networkports_id_2' => $otherPorts_id,
-                    ]);
+                    if ($switchPorts_id > 0 && $otherPorts_id > 0) {
+                        $networkPort_NetworkPort->disconnectFrom($otherPorts_id);
+                        $networkPort_NetworkPort->add(['networkports_id_1' => $switchPorts_id,
+                            'networkports_id_2' => $otherPorts_id,
+                        ]);
+                    }
                 }
             }
             break;
