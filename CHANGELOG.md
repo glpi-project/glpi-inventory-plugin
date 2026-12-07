@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 ## [UNRELEASED]
 
 - Fix `cleantaskjob` automatic action ending in error state on GLPI 12
+- Fix network inventory being rolled back when a port is wired to several ports
 
 ## [1.7.0] - 2026-10-06
 
