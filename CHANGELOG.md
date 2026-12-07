@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 ## [UNRELEASED]
 
 - Fix agent modules exceptions lost when updating modules activation of an agent
+- Fix network inventory being rolled back when a port is wired to several ports
 
 ## [1.6.12] - 2026-10-06
 
