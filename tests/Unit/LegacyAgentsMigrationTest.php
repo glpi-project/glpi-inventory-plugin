@@ -150,13 +150,14 @@ class LegacyAgentsMigrationTest extends DbTestCase
             $progress_indicator->warnings
         );
 
-        // References are remapped once, references to the agent that cannot be migrated are reset
+        // References are remapped once, references to the agent that cannot be migrated
+        // or that is missing from the legacy table are reset
         $expected_agents_ids = [
             $reusing_id    => $existing_id,
             $colliding_id  => $new_id,
             $duplicated_id => $new_id,
             $invalid_id    => 0,
-            $stale_id      => $stale_id, // not a legacy agent, left untouched
+            $stale_id      => 0,
         ];
         foreach ($expected_agents_ids as $legacy_id => $expected_agents_id) {
             $taskjobstate = new PluginGlpiinventoryTaskjobstate();

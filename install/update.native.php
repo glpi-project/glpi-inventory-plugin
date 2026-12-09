@@ -810,7 +810,8 @@ function pluginGlpiinventoryUpdateNative(string $current_version): void
  *
  * An agent is matched on its device ID, so an existing core agent is reused instead of being created again
  * (agent created by native inventory, previous migration stopped midway, duplicated legacy agents...).
- * References to an agent that cannot be migrated are reset, as its legacy ID may match an unrelated core agent.
+ * References to an agent that cannot be migrated, or that does not exist in the legacy table anymore, are reset,
+ * as their legacy ID may match an unrelated core agent.
  *
  * @param iterable<array<string, mixed>> $legacy_agents rows of the legacy `glpi_plugin_glpiinventory_agents` table
  *
@@ -870,41 +871,38 @@ function pluginGlpiinventoryMigrateLegacyAgents(Migration $migration, iterable $
 
     // Update foreign keys with a single query per table: as a core agent ID may match another legacy agent ID,
     // updating them agent by agent would remap again the rows that have just been updated.
-    $foreign_keys_mapping = array_filter(
-        $foreign_keys_mapping,
-        static fn(int $new_id, int $old_id): bool => $new_id !== $old_id,
-        ARRAY_FILTER_USE_BOTH
-    );
+    // These tables still hold only legacy IDs, so orphan references (agent missing from the legacy table) are reset.
+    $new_value = '0';
     if ($foreign_keys_mapping !== []) {
-        $case = 'CASE ' . $DB->quoteName('agents_id');
+        $new_value = 'CASE ' . $DB->quoteName('agents_id');
         foreach ($foreign_keys_mapping as $old_id => $new_id) {
-            $case .= sprintf(' WHEN %d THEN %d', $old_id, $new_id);
+            $new_value .= sprintf(' WHEN %d THEN %d', $old_id, $new_id);
         }
-        $case .= ' END';
+        $new_value .= ' ELSE 0 END';
+    }
 
-        $agents_tables = [
-            'glpi_plugin_glpiinventory_ignoredimportdevices',
-            'glpi_plugin_glpiinventory_rulematchedlogs',
-            'glpi_plugin_glpiinventory_statediscoveries',
-            'glpi_plugin_glpiinventory_taskjobstates',
-            'glpi_plugin_glpiinventory_unmanageds',
-        ];
-        foreach ($agents_tables as $agent_table) {
-            if (!$DB->tableExists($agent_table) || !$DB->fieldExists($agent_table, 'agents_id')) {
-                continue;
-            }
-            $DB->doQuery(
-                $DB->buildUpdate(
-                    $agent_table,
-                    [
-                        'agents_id' => new QueryExpression($case),
-                    ],
-                    [
-                        'agents_id' => array_keys($foreign_keys_mapping),
-                    ]
-                )
-            );
+    $agents_tables = [
+        'glpi_plugin_glpiinventory_ignoredimportdevices',
+        'glpi_plugin_glpiinventory_rulematchedlogs',
+        'glpi_plugin_glpiinventory_statediscoveries',
+        'glpi_plugin_glpiinventory_taskjobstates',
+        'glpi_plugin_glpiinventory_unmanageds',
+    ];
+    foreach ($agents_tables as $agent_table) {
+        if (!$DB->tableExists($agent_table) || !$DB->fieldExists($agent_table, 'agents_id')) {
+            continue;
         }
+        $DB->doQuery(
+            $DB->buildUpdate(
+                $agent_table,
+                [
+                    'agents_id' => new QueryExpression($new_value),
+                ],
+                [
+                    'agents_id' => ['>', 0],
+                ]
+            )
+        );
     }
 
     if ($DB->tableExists('glpi_plugin_glpiinventory_agentmodules')) {
