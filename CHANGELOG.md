@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](http://semver.org/).
 
 - Fix agent modules exceptions lost when updating modules activation of an agent
 - Fix network inventory being rolled back when a port is wired to several ports
+- Fix legacy agents migration failing when an agent with the same device ID already exists
+- Fix agent modules exceptions lost on each plugin update
 
 ## [1.6.12] - 2026-10-06
 

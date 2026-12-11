@@ -196,6 +196,64 @@ class UpdateTest extends TestCase
         }
     }
 
+    #[PreserveGlobalState(false)]
+    public function testUpdateKeepsAgentModulesExceptions(): void
+    {
+        global $DB;
+
+        $DB->connect();
+
+        $get_exceptions = static function () use ($DB): ?string {
+            $iterator = $DB->request([
+                'SELECT' => ['exceptions'],
+                'FROM'   => 'glpi_plugin_glpiinventory_agentmodules',
+                'WHERE'  => ['modulename' => 'InventoryComputerESX'],
+            ]);
+            return $iterator->current()['exceptions'] ?? null;
+        };
+        $set_exceptions = static function (?string $exceptions) use ($DB): void {
+            $DB->update(
+                'glpi_plugin_glpiinventory_agentmodules',
+                ['exceptions' => $exceptions],
+                ['modulename' => 'InventoryComputerESX']
+            );
+        };
+
+        $initial_exceptions = $get_exceptions();
+        $exceptions = exportArrayToDB(['7', '8']);
+        $set_exceptions($exceptions);
+
+        try {
+            $output = [];
+            $returncode = 0;
+            exec(
+                "cd ../../ && php bin/console glpi:plugin:install -n -q -f --env=testing --username=glpi glpiinventory",
+                $output,
+                $returncode
+            );
+            $this->assertEquals(
+                0,
+                $returncode,
+                sprintf("Result code from glpi:plugin:install was '%s'.\n%s", $returncode, implode("\n", $output))
+            );
+
+            $DB->connect();
+            $this->assertSame($exceptions, $get_exceptions(), 'Agent modules exceptions must be kept on update');
+        } finally {
+            $set_exceptions($initial_exceptions);
+
+            // forced installation leaves the plugin to be activated
+            $output = [];
+            $returncode = 0;
+            exec("cd ../../ && php bin/console glpi:plugin:activate -n -q --env=testing glpiinventory", $output, $returncode);
+            $this->assertEquals(
+                0,
+                $returncode,
+                sprintf("Result code from glpi:plugin:activate was '%s'.\n%s", $returncode, implode("\n", $output))
+            );
+        }
+    }
+
     public function load_mysql_file($dbuser = '', $dbhost = '', $dbdefault = '', $dbpassword = '', $file = null)
     {
         if (!file_exists($file)) {

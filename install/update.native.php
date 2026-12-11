@@ -60,100 +60,19 @@ function pluginGlpiinventoryUpdateNative(string $current_version): void
 
     //mappings
     $agents_mapping = [];
+    $legacy_agents_migrated = false;
     $unmanageds_mapping = [];
 
     $migration->displayMessage("Use core agent");
     if ($DB->tableExists('glpi_plugin_glpiinventory_agents')) {
-        $agents_tables = [
-            'glpi_plugin_glpiinventory_ignoredimportdevices',
-            'glpi_plugin_glpiinventory_rulematchedlogs',
-            'glpi_plugin_glpiinventory_statediscoveries',
-            'glpi_plugin_glpiinventory_taskjobstates',
-            'glpi_plugin_glpiinventory_unmanageds',
-        ];
-        $iterator = $DB->request([
-            'FROM' => 'glpi_plugin_glpiinventory_agents',
-        ]);
-        $agent = new Agent();
-
-        $agenttype = new AgentType();
-        if (!$agenttype->getFromDBByCrit(['name' => 'GLPI Inventory Plugin'])) {
-            $agenttype->add(['name' => 'GLPI Inventory Plugin']);
+        // The table is created again by `do_agent_migration()` on each update,
+        // it is empty once legacy agents have been migrated to core agents.
+        $legacy_agents = $DB->request(['FROM' => 'glpi_plugin_glpiinventory_agents']);
+        if (count($legacy_agents) > 0) {
+            $agents_mapping = pluginGlpiinventoryMigrateLegacyAgents($migration, $legacy_agents);
+            $legacy_agents_migrated = true;
         }
-
-        foreach ($iterator as $data_agent) {
-            $old_id = $data_agent['id'];
-
-            //mappings
-            $data_agent['deviceid'] = $data_agent['device_id'];
-            $data_agent['itemtype'] = Computer::class;
-            $data_agent['items_id'] = $data_agent['computers_id'];
-            $data_agent['port'] = $data_agent['agent_port'];
-            $data_agent['agenttypes_id'] = $agenttype->fields['id'];
-
-            unset(
-                $data_agent['id'],
-                $data_agent['device_id'],
-                $data_agent['computers_id'],
-                $data_agent['senddico'],
-                $data_agent['agent_port']
-            );
-
-            $new_id = $agent->add($data_agent);
-            $agents_mapping[$old_id] = $new_id;
-        }
-
-        //update to new ids
-        if (count($agents_mapping)) {
-            foreach ($agents_tables as $agent_table) {
-                if (!$DB->tableExists($agent_table)) {
-                    continue;
-                }
-                foreach ($agents_mapping as $old_agent_id => $new_agent_id) {
-                    if ($old_agent_id == $new_agent_id) {
-                        continue;
-                    }
-                    $DB->doQuery(
-                        $DB->buildUpdate(
-                            $agent_table,
-                            [
-                                'agents_id' => $new_agent_id,
-                            ],
-                            [
-                                'agents_id' => $old_agent_id,
-                            ]
-                        )
-                    );
-                }
-            }
-        }
-
         $migration->dropTable('glpi_plugin_glpiinventory_agents');
-    }
-
-    if ($DB->tableExists('glpi_plugin_glpiinventory_agentmodules')) {
-        $agentmodules_iterator = $DB->request(['FROM' => 'glpi_plugin_glpiinventory_agentmodules']);
-        foreach ($agentmodules_iterator as $agentmodule) {
-            $old_agent_ids = importArrayFromDB($agentmodule['exceptions']);
-            $new_agent_ids = [];
-            foreach ($old_agent_ids as $old_agent_id) {
-                if (!array_key_exists($old_agent_id, $agents_mapping)) {
-                    continue; // Agent does not exist anymore, data is probably stale
-                }
-                $new_agent_ids[] = $agents_mapping[$old_agent_id];
-            }
-            $DB->doQuery(
-                $DB->buildUpdate(
-                    'glpi_plugin_glpiinventory_agentmodules',
-                    [
-                        'exceptions' => exportArrayToDB($new_agent_ids),
-                    ],
-                    [
-                        'id' => $agentmodule['id'],
-                    ]
-                )
-            );
-        }
     }
 
     $migration->displayMessage("Use core SNMP credentials");
@@ -804,25 +723,13 @@ function pluginGlpiinventoryUpdateNative(string $current_version): void
     if ($DB->tableExists('glpi_plugin_glpiinventory_taskjobs')) {
         $taskjobs_iterator = $DB->request(['FROM' => 'glpi_plugin_glpiinventory_taskjobs']);
         foreach ($taskjobs_iterator as $taskjob) {
-            $updated_values = [
-                'actors'  => [],
-                'targets' => [],
-            ];
+            $updated_values = [];
             foreach (['actors', 'targets'] as $fieldname) {
-                $existing_values = importArrayFromDB($taskjob[$fieldname]);
-                foreach ($existing_values as $item_specs) {
-                    $itemtype = key($item_specs);
-                    $items_id = current($item_specs);
-                    if ($itemtype === 'PluginGlpiinventoryAgent' || $itemtype === 'PluginFusioninventoryAgent') {
-                        $itemtype = Agent::class;
-                        if (array_key_exists($items_id, $agents_mapping)) {
-                            $items_id = $agents_mapping[$items_id];
-                        }
-                    } else {
-                        $itemtype = str_replace('PluginFusioninventory', 'PluginGlpiinventory', $itemtype);
-                    }
-                    $updated_values[$fieldname][] = [$itemtype => $items_id];
-                }
+                $updated_values[$fieldname] = pluginGlpiinventoryMigrateTaskjobItems(
+                    importArrayFromDB($taskjob[$fieldname]),
+                    $agents_mapping,
+                    $legacy_agents_migrated
+                );
             }
 
             $DB->doQuery(
@@ -896,4 +803,171 @@ function pluginGlpiinventoryUpdateNative(string $current_version): void
 
     // /!\ Keep it at the end
     $migration->executeMigration();
+}
+
+/**
+ * Migrate legacy plugin agents to core agents, then update the references to them.
+ *
+ * An agent is matched on its device ID, so an existing core agent is reused instead of being created again
+ * (agent created by native inventory, previous migration stopped midway, duplicated legacy agents...).
+ * References to an agent that cannot be migrated, or that does not exist in the legacy table anymore, are reset,
+ * as their legacy ID may match an unrelated core agent.
+ *
+ * @param iterable<array<string, mixed>> $legacy_agents rows of the legacy `glpi_plugin_glpiinventory_agents` table
+ *
+ * @return array<int, int> legacy agent ID => core agent ID, for migrated agents only
+ */
+function pluginGlpiinventoryMigrateLegacyAgents(Migration $migration, iterable $legacy_agents): array
+{
+    global $DB;
+
+    $agenttype = new AgentType();
+    if (!$agenttype->getFromDBByCrit(['name' => 'GLPI Inventory Plugin'])) {
+        $agenttype->add(['name' => 'GLPI Inventory Plugin']);
+    }
+
+    $agents_mapping = [];
+    // legacy agent ID => new value of `agents_id` foreign keys (0 for agents that cannot be migrated)
+    $foreign_keys_mapping = [];
+    foreach ($legacy_agents as $data_agent) {
+        $old_id = (int) $data_agent['id'];
+
+        //mappings
+        $data_agent['deviceid'] = $data_agent['device_id'];
+        $data_agent['itemtype'] = Computer::class;
+        $data_agent['items_id'] = $data_agent['computers_id'];
+        $data_agent['port'] = $data_agent['agent_port'];
+        $data_agent['agenttypes_id'] = $agenttype->fields['id'];
+
+        unset(
+            $data_agent['id'],
+            $data_agent['device_id'],
+            $data_agent['computers_id'],
+            $data_agent['senddico'],
+            $data_agent['agent_port']
+        );
+
+        // Use a new instance for each agent, `Agent::prepareInputs()` only checks the device ID of new items
+        $agent = new Agent();
+        if ($agent->getFromDBByCrit(['deviceid' => $data_agent['deviceid']])) {
+            $new_id = $agent->getID();
+        } else {
+            $new_id = $agent->add($data_agent);
+        }
+
+        if ($new_id === false) {
+            $migration->addWarningMessage(sprintf(
+                'GlpiInventory - Unable to migrate agent ID %d (device ID "%s"), references to it will be reset.',
+                $old_id,
+                $data_agent['deviceid']
+            ));
+            $foreign_keys_mapping[$old_id] = 0;
+            continue;
+        }
+
+        $agents_mapping[$old_id] = (int) $new_id;
+        $foreign_keys_mapping[$old_id] = (int) $new_id;
+    }
+
+    // Update foreign keys with a single query per table: as a core agent ID may match another legacy agent ID,
+    // updating them agent by agent would remap again the rows that have just been updated.
+    // These tables still hold only legacy IDs, so orphan references (agent missing from the legacy table) are reset.
+    $new_value = '0';
+    if ($foreign_keys_mapping !== []) {
+        $new_value = 'CASE ' . $DB->quoteName('agents_id');
+        foreach ($foreign_keys_mapping as $old_id => $new_id) {
+            $new_value .= sprintf(' WHEN %d THEN %d', $old_id, $new_id);
+        }
+        $new_value .= ' ELSE 0 END';
+    }
+
+    $agents_tables = [
+        'glpi_plugin_glpiinventory_ignoredimportdevices',
+        'glpi_plugin_glpiinventory_rulematchedlogs',
+        'glpi_plugin_glpiinventory_statediscoveries',
+        'glpi_plugin_glpiinventory_taskjobstates',
+        'glpi_plugin_glpiinventory_unmanageds',
+    ];
+    foreach ($agents_tables as $agent_table) {
+        if (!$DB->tableExists($agent_table) || !$DB->fieldExists($agent_table, 'agents_id')) {
+            continue;
+        }
+        $DB->doQuery(
+            $DB->buildUpdate(
+                $agent_table,
+                [
+                    'agents_id' => new QueryExpression($new_value),
+                ],
+                [
+                    'agents_id' => ['>', 0],
+                ]
+            )
+        );
+    }
+
+    if ($DB->tableExists('glpi_plugin_glpiinventory_agentmodules')) {
+        $agentmodules_iterator = $DB->request(['FROM' => 'glpi_plugin_glpiinventory_agentmodules']);
+        foreach ($agentmodules_iterator as $agentmodule) {
+            $new_agent_ids = [];
+            foreach (importArrayFromDB($agentmodule['exceptions']) as $old_agent_id) {
+                if (!array_key_exists($old_agent_id, $agents_mapping)) {
+                    continue; // Agent does not exist anymore, data is probably stale
+                }
+                // Exceptions are searched as JSON strings (`LIKE '%"<id>"%'`)
+                $new_agent_ids[] = (string) $agents_mapping[$old_agent_id];
+            }
+            $DB->doQuery(
+                $DB->buildUpdate(
+                    'glpi_plugin_glpiinventory_agentmodules',
+                    [
+                        // legacy agents with the same device ID are migrated to the same core agent
+                        'exceptions' => exportArrayToDB(array_values(array_unique($new_agent_ids))),
+                    ],
+                    [
+                        'id' => $agentmodule['id'],
+                    ]
+                )
+            );
+        }
+    }
+
+    return $agents_mapping;
+}
+
+/**
+ * Migrate the itemtypes of taskjob actors or targets, and the IDs of legacy agents.
+ *
+ * @param array<int, array<string, int|string>> $items                  items specifications (`[itemtype => items_id]`)
+ * @param array<int, int>                       $agents_mapping         legacy agent ID => core agent ID
+ * @param bool                                  $legacy_agents_migrated whether legacy agents have been migrated by the
+ *                                                                      current run, i.e. a legacy agent missing from the
+ *                                                                      mapping could not be migrated or does not exist
+ *
+ * @return array<int, array<string, int|string>>
+ */
+function pluginGlpiinventoryMigrateTaskjobItems(array $items, array $agents_mapping, bool $legacy_agents_migrated): array
+{
+    $migrated_items = [];
+    foreach ($items as $item_specs) {
+        $itemtype = key($item_specs);
+        $items_id = current($item_specs);
+        if ($itemtype === 'PluginGlpiinventoryAgent' || $itemtype === 'PluginFusioninventoryAgent') {
+            $itemtype = Agent::class;
+            if (array_key_exists($items_id, $agents_mapping)) {
+                $items_id = $agents_mapping[$items_id];
+            } elseif ($legacy_agents_migrated) {
+                continue; // Legacy ID may match an unrelated core agent
+            }
+        } else {
+            $itemtype = str_replace('PluginFusioninventory', 'PluginGlpiinventory', $itemtype);
+        }
+
+        // legacy agents with the same device ID are migrated to the same core agent
+        $migrated_item = [$itemtype => $items_id];
+        if (!in_array($migrated_item, $migrated_items)) {
+            $migrated_items[] = $migrated_item;
+        }
+    }
+
+    return $migrated_items;
 }
